@@ -42,14 +42,26 @@ final class RequestTracingMiddleware implements MiddlewareInterface
         ServerRequestInterface $request,
         RequestHandlerInterface $handler,
     ): ResponseInterface {
-        // Extract parent context from request headers
+        // Extract trace context from incoming request headers
         $context = $this->tracer->extract($this->getHeaders($request));
 
-        // Create root span
+        // Start a new span for the incoming request
         $spanName = sprintf('%s %s', $request->getMethod(), $request->getUri()->getPath());
-        $span = $this->tracer->startSpan($spanName, SpanKind::SERVER);
 
-        // Set HTTP attributes
+        $parentContext = null;
+        if (!empty($context['trace_id']) && !empty($context['span_id'])) {
+            $parentContext = $context;
+        }
+
+        $span = $this->tracer->startSpan(
+            $spanName,
+            SpanKind::SERVER,
+            $parentContext
+        );
+
+        $this->tracer->setActiveSpan($span);
+
+        // Standard HTTP attributes
         $span->setAttributes([
             'http.method' => $request->getMethod(),
             'http.url' => (string) $request->getUri(),
@@ -61,27 +73,29 @@ final class RequestTracingMiddleware implements MiddlewareInterface
             'net.peer.ip' => $this->getClientIp($request),
         ]);
 
-        // Add parent context if extracted
-        if ($context['trace_id'] !== null) {
-            $span->setAttribute('parent.trace_id', $context['trace_id']);
-            $span->setAttribute('parent.span_id', $context['span_id']);
+        // Keep the parent context as attributes if you still want it for debugging
+        if ($parentContext !== null) {
+            $span->setAttribute('parent.trace_id', $parentContext['trace_id']);
+            $span->setAttribute('parent.span_id', $parentContext['span_id']);
         }
 
         try {
-            // Add span to request attributes for downstream access
-            $request = $request->withAttribute('telemetry.span', $span);
-            $request = $request->withAttribute('telemetry.trace_id', $span->getTraceId());
+            // Attach span info for downstream handlers
+            $request = $request
+                ->withAttribute('telemetry.span', $span)
+                ->withAttribute('telemetry.trace_id', $span->getTraceId());
 
             $response = $handler->handle($request);
 
-            // Record response attributes
             $span->setAttribute('http.status_code', $response->getStatusCode());
-            $span->setAttribute('http.response_content_length', $response->getHeaderLine('Content-Length') ?: null);
+            $span->setAttribute(
+                'http.response_content_length',
+                $response->getHeaderLine('Content-Length') ?: null
+            );
             $span->setStatus(SpanStatus::fromHttpStatus($response->getStatusCode()));
 
-            // Inject trace context into response
             if ($this->propagateContext) {
-                $response = $this->injectContext($response);
+                $response = $this->injectContext($response, $span);
             }
 
             return $response;

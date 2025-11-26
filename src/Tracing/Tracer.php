@@ -183,23 +183,19 @@ final class Tracer implements TracerInterface
 
     /**
      * Determine if the trace should be sampled.
+     *
+     * Semantics:
+     * - If there is an active span, we *must* sample to preserve trace continuity.
+     * - If there is no active span, we apply head sampling using sampleRate.
      */
     private function shouldSample(): bool
     {
-        // Deterministic head sampling based on Trace ID
+        // We’re already in a sampled trace: always keep sampling.
         if ($this->activeSpan !== null) {
-            $traceId = $this->activeSpan->getTraceId();
-        } else {
-            if ($this->activeSpan !== null) {
-                // If we have an active span, we are already sampled (since we are here).
-                // So we should continue to sample.
-                return true; 
-            }
-            
-            // For root spans, use random.
-            return (mt_rand() / mt_getrandmax()) <= $this->sampleRate;
+            return true;
         }
 
+        // No active span => root span: apply head sampling.
         return (mt_rand() / mt_getrandmax()) <= $this->sampleRate;
     }
 
