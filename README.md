@@ -1,1059 +1,676 @@
-# MonkeysLegion Telemetry
+# 🐒 MonkeysLegion Telemetry 2.0
 
-[![PHP Version](https://img.shields.io/badge/php-%5E8.4-blue.svg)](https://php.net)
+A production-grade observability toolkit for PHP 8.4+ providing **metrics**, **distributed tracing**, and **structured logging** in a single, unified package. Ships with Prometheus, StatsD, W3C Trace Context, and PSR-3/PSR-15 integrations out of the box.
+
+[![PHP Version](https://img.shields.io/badge/PHP-8.4%2B-blue.svg)](https://php.net)
 [![License](https://img.shields.io/badge/license-MIT-green.svg)](LICENSE)
+[![Tests](https://img.shields.io/badge/tests-14%20passed-brightgreen.svg)]()
 
-A comprehensive telemetry package for PHP 8.4+ providing:
+---
 
-- **Metrics** - Counter, Gauge, Histogram, Summary with Prometheus and StatsD adapters
-- **Distributed Tracing** - W3C Trace Context compatible spans and trace propagation
-- **Logging** - PSR-3 compatible logging with automatic trace correlation
+## What's New in 2.0
 
-## Table of Contents
+| Area | v1 | v2 |
+|---|---|---|
+| PHP version | 8.1+ | **8.4+** — `readonly`, `final`, enums, named args |
+| Metrics | Basic Prometheus only | `MetricsInterface` — Prometheus, StatsD, InMemory, Null drivers |
+| Tracing | ❌ | Full W3C Trace Context — spans, events, exporters |
+| Logging | ❌ | PSR-3 `TelemetryLogger` with automatic trace correlation |
+| Middleware | ❌ | PSR-15 `RequestMetricsMiddleware` + `RequestTracingMiddleware` |
+| Attributes | ❌ | `#[Traced]`, `#[Counted]`, `#[Timed]` |
+| Factory | Manual construction | `TelemetryFactory::create()` — one-line bootstrapping |
+| Facade | ❌ | `Telemetry::counter()`, `Telemetry::trace()`, `Telemetry::log()` |
 
-- [Installation](#installation)
-- [Quick Start](#quick-start)
-- [Metrics](#metrics)
-    - [Counter](#counter-monotonically-increasing)
-    - [Gauge](#gauge-point-in-time-value)
-    - [Histogram](#histogram-distributiontiming)
-    - [Timer Helper](#timer-helper)
-- [Distributed Tracing](#distributed-tracing)
-    - [Simple Tracing](#simple-tracing-with-callback)
-    - [Manual Span Management](#manual-span-management)
-    - [Trace Context](#get-current-trace-context)
-- [Logging](#logging-with-trace-correlation)
-- [Direct Component Usage](#direct-component-usage)
-    - [InMemoryMetrics](#inmemorymetrics-testing)
-    - [PrometheusMetrics](#prometheusmetrics)
-    - [StatsDMetrics](#statsdmetrics)
-    - [Tracer with HTTP Exporter](#tracer-with-http-exporter)
-- [PSR-15 Middleware](#psr-15-middleware)
-- [PHP 8 Attributes](#php-8-attributes)
-- [Complete Application Example](#complete-application-example)
-- [Prometheus Endpoint](#prometheus-metrics-endpoint)
-- [Configuration Reference](#configuration-reference)
-- [Testing](#testing)
-- [License](#license)
+---
+
+## Features
+
+📊 **Metrics** — Counter, Gauge, Histogram, Summary with Prometheus and StatsD backends
+
+🔍 **Distributed Tracing** — W3C Trace Context compatible spans, events, and exception recording
+
+📝 **Structured Logging** — PSR-3 logger with automatic trace/span ID injection
+
+🌐 **PSR-15 Middleware** — Automatic HTTP request metrics and distributed tracing
+
+🏷️ **PHP 8 Attributes** — `#[Traced]`, `#[Counted]`, `#[Timed]` for declarative instrumentation
+
+🏭 **Factory Pattern** — One-line bootstrap via `TelemetryFactory::create()`
+
+⚡ **Zero-cost Null Drivers** — `NullMetrics`, `NullTracer` for safe development
+
+---
 
 ## Installation
 
 ```bash
-composer require monkeyscloud/monkeyslegion-telemetry
+composer require monkeyscloud/monkeyslegion-telemetry:^2.0
 ```
 
 ### Optional Dependencies
 
 ```bash
-# For Prometheus support
+# Prometheus exposition format
 composer require promphp/prometheus_client_php
 
-# For PSR-15 middleware
+# PSR-15 middleware support
 composer require psr/http-message psr/http-server-middleware
 ```
 
+---
+
 ## Quick Start
 
+### One-line Bootstrap
+
 ```php
-<?php
-
 use MonkeysLegion\Telemetry\Telemetry;
-use MonkeysLegion\Telemetry\Tracing\SpanKind;
 
-// Initialize once (e.g., in bootstrap.php)
 Telemetry::init([
-    'metrics' => [
-        'driver' => 'statsd',      // 'null', 'memory', 'statsd', 'prometheus'
-        'host' => '127.0.0.1',
-        'port' => 8125,
-        'namespace' => 'myapp',
-    ],
-    'tracing' => [
-        'enabled' => true,
-        'service_name' => 'myapp',
-        'sample_rate' => 1.0,
-        'exporter' => 'console',   // 'console', 'http', 'none'
-    ],
-    'logging' => [
-        'stream' => 'php://stderr',
-        'level' => 'debug',
-        'json' => true,
-    ],
+    'metrics' => ['driver' => 'memory', 'namespace' => 'myapp'],
+    'tracing' => ['service_name' => 'myapp', 'exporter' => 'console'],
+    'logging' => ['json' => true, 'level' => 'info'],
 ]);
 
-// Record metrics
-Telemetry::counter('http_requests_total', 1, ['method' => 'GET', 'status' => '200']);
-Telemetry::histogram('http_request_duration_seconds', 0.123, ['endpoint' => '/api/users']);
+// Metrics
+Telemetry::counter('requests_total');
 Telemetry::gauge('active_connections', 42);
+Telemetry::histogram('response_time', 0.123);
 
-// Distributed tracing
-$result = Telemetry::trace('fetch-user', function () use ($userId) {
-    return $this->userRepository->find($userId);
-}, SpanKind::CLIENT, ['user.id' => $userId]);
+// Tracing
+$result = Telemetry::trace('fetch-user', fn () => $userRepo->find($id));
 
-// Logging with trace correlation
-Telemetry::log()->info('User fetched', ['user_id' => $userId]);
+// Logging (with automatic trace correlation)
+Telemetry::log()->info('User fetched', ['user_id' => $id]);
 ```
+
+---
 
 ## Metrics
 
-### Counter (monotonically increasing)
+All metric drivers implement `MetricsInterface` and support **Counter**, **Gauge**, **Histogram**, **Summary**, and **Timer** operations.
 
-Counters are cumulative metrics that only increase (or reset to zero on restart).
+### Drivers
+
+| Driver | Class | Use Case |
+|---|---|---|
+| `null` | `NullMetrics` | Development — zero overhead |
+| `memory` | `InMemoryMetrics` | Testing, single-request |
+| `prometheus` | `PrometheusMetrics` | Production — Prometheus scraping |
+| `statsd` | `StatsDMetrics` | Production — StatsD / DogStatsD / Telegraf |
+
+### Counter (Monotonically Increasing)
 
 ```php
 use MonkeysLegion\Telemetry\Telemetry;
 
-// Simple increment
+// Increment by 1
 Telemetry::counter('http_requests_total');
 
-// Increment by value with labels
+// Increment by N with dimensional labels
 Telemetry::counter('http_requests_total', 1, [
-    'method' => 'POST',
-    'endpoint' => '/api/users',
-    'status' => '201',
+    'method' => 'GET',
+    'status' => '200',
 ]);
-
-// Count errors
-Telemetry::counter('errors_total', 1, ['type' => 'validation']);
-
-// Count multiple at once
-Telemetry::counter('bytes_processed', 1024);
 ```
 
-### Gauge (point-in-time value)
-
-Gauges represent a single numerical value that can go up or down.
+### Gauge (Point-in-Time Value)
 
 ```php
-// Set absolute value
-Telemetry::gauge('queue_size', 42);
-Telemetry::gauge('memory_usage_bytes', memory_get_usage());
-Telemetry::gauge('active_connections', $connectionPool->count());
-
-// With labels
-Telemetry::gauge('cache_items', 1500, ['cache' => 'redis']);
-Telemetry::gauge('temperature_celsius', 23.5, ['location' => 'server_room']);
+Telemetry::gauge('active_connections', 42);
+Telemetry::gauge('queue_depth', 128, ['queue' => 'emails']);
 ```
 
-### Histogram (distribution/timing)
-
-Histograms sample observations and count them in configurable buckets.
+### Histogram (Distribution / Timing)
 
 ```php
-// Record a value (e.g., response time in seconds)
-Telemetry::histogram('http_request_duration_seconds', 0.125);
+Telemetry::histogram('response_time_seconds', 0.157);
 
-// With labels
-Telemetry::histogram('db_query_duration_seconds', 0.045, [
-    'query_type' => 'select',
-    'table' => 'users',
+// Custom buckets
+Telemetry::histogram('payload_size_bytes', 4096, [], [
+    100, 500, 1000, 5000, 10000, 50000,
 ]);
-
-// Custom buckets for specific use cases
-Telemetry::histogram('file_size_bytes', 1024, [], [100, 1000, 10000, 100000, 1000000]);
-
-// Response size tracking
-Telemetry::histogram('http_response_size_bytes', strlen($response->getBody()));
 ```
 
 ### Timer Helper
 
-Convenient way to measure operation duration.
+```php
+$stop = Telemetry::timer('db_query_duration');
+
+$result = $db->query('SELECT ...');
+
+$elapsed = $stop(['query' => 'user_lookup']);
+// Records a histogram observation automatically
+```
+
+### Direct Driver Construction
 
 ```php
-// Start timer
-$stopTimer = Telemetry::timer('operation_duration_seconds');
+use MonkeysLegion\Telemetry\Metrics\StatsDMetrics;
+use MonkeysLegion\Telemetry\Metrics\PrometheusMetrics;
+use MonkeysLegion\Telemetry\Metrics\InMemoryMetrics;
+use Prometheus\Storage\InMemory;
 
-// ... do work ...
-$result = $this->heavyOperation();
-sleep(1); // simulate work
+// StatsD
+$metrics = new StatsDMetrics(
+    host: '127.0.0.1',
+    port: 8125,
+    namespace: 'myapp',
+    dogstatsd: true,    // DogStatsD tag format
+    sampleRate: 0.5,    // 50% sampling
+);
 
-// Stop and record (returns duration in seconds)
-$duration = $stopTimer(['operation' => 'heavy_task']);
-// $duration = 1.002345
+// Prometheus
+$metrics = new PrometheusMetrics(
+    adapter: new InMemory(),
+    namespace: 'myapp',
+);
 
-// Use in try/finally for guaranteed recording
-$stop = Telemetry::timer('risky_operation_seconds');
-try {
-    $this->riskyOperation();
-} finally {
-    $stop(['status' => 'completed']);
-}
+// InMemory (testing)
+$metrics = new InMemoryMetrics('myapp');
+$metrics->counter('requests', 1, ['method' => 'GET']);
+$all = $metrics->getMetrics(); // inspect recorded values
 ```
+
+---
 
 ## Distributed Tracing
 
-### Simple Tracing with Callback
+W3C Trace Context compatible tracing with automatic parent-child span relationships.
 
-The `trace()` method automatically creates a span, handles exceptions, and records duration.
+### Traced Callback (Recommended)
 
 ```php
 use MonkeysLegion\Telemetry\Telemetry;
-use MonkeysLegion\Telemetry\Tracing\SpanKind;
 
-// Basic trace
-$user = Telemetry::trace('fetch-user', function () use ($userId) {
-    return $this->userRepository->find($userId);
-});
+$order = Telemetry::trace('create-order', function () use ($cart) {
+    // Nested spans are automatically parented
+    $items = Telemetry::trace('validate-items', fn () => $cart->validate());
+    $payment = Telemetry::trace('charge-payment', fn () => $stripe->charge($cart));
 
-// With span kind and attributes
-$user = Telemetry::trace('fetch-user', function () use ($userId) {
-    return $this->userRepository->find($userId);
-}, SpanKind::CLIENT, [
-    'user.id' => $userId,
-    'db.system' => 'mysql',
-]);
-
-// Nested traces (automatic parent-child relationship)
-$result = Telemetry::trace('process-order', function () use ($order) {
-    
-    // Child span 1
-    $inventory = Telemetry::trace('check-inventory', function () use ($order) {
-        return $this->inventory->check($order->items);
-    }, SpanKind::CLIENT);
-    
-    // Child span 2
-    $payment = Telemetry::trace('process-payment', function () use ($order) {
-        return $this->payment->charge($order);
-    }, SpanKind::CLIENT);
-    
-    // Child span 3
-    Telemetry::trace('send-confirmation', function () use ($order) {
-        $this->mailer->sendOrderConfirmation($order);
-    }, SpanKind::PRODUCER);
-    
-    return ['inventory' => $inventory, 'payment' => $payment];
+    return new Order($items, $payment);
 });
 ```
 
 ### Manual Span Management
-
-For complex scenarios where you need full control.
 
 ```php
 use MonkeysLegion\Telemetry\Telemetry;
 use MonkeysLegion\Telemetry\Tracing\SpanKind;
 use MonkeysLegion\Telemetry\Tracing\SpanStatus;
 
-$span = Telemetry::startSpan('complex-operation', SpanKind::INTERNAL);
-$span->setAttribute('operation.type', 'batch');
-$span->setAttribute('batch.size', 100);
+$span = Telemetry::startSpan('db.query', SpanKind::CLIENT, [
+    'db.system'    => 'mysql',
+    'db.statement' => 'SELECT * FROM users WHERE id = ?',
+]);
 
 try {
-    // Add events for important moments
-    $span->addEvent('validation-started');
-    $this->validate($data);
-    $span->addEvent('validation-completed');
-    
-    $span->addEvent('processing-started', ['items' => count($items)]);
-    
-    foreach ($items as $index => $item) {
-        $this->process($item);
-        
-        // Add event for milestones
-        if ($index % 100 === 0) {
-            $span->addEvent('progress', ['processed' => $index]);
-        }
-    }
-    
-    $span->addEvent('processing-completed');
+    $result = $db->query($sql, $params);
     $span->setStatus(SpanStatus::OK);
-    
-} catch (ValidationException $e) {
-    $span->recordException($e);
-    $span->setStatus(SpanStatus::ERROR, 'Validation failed');
-    throw $e;
-    
-} catch (Throwable $e) {
+    $span->setAttribute('db.row_count', count($result));
+} catch (\Throwable $e) {
     $span->recordException($e);
     $span->setStatus(SpanStatus::ERROR, $e->getMessage());
     throw $e;
-    
 } finally {
     $span->end();
-    Telemetry::flush(); // Send to exporter
 }
 ```
 
-### Get Current Trace Context
-
-Access trace information for correlation.
+### Span Events
 
 ```php
-// Get current trace ID (for logging, external calls)
-$traceId = Telemetry::traceId();
-// "a1b2c3d4e5f67890a1b2c3d4e5f67890"
+$span = Telemetry::startSpan('process-order');
 
-// Get active span for adding attributes
-$span = Telemetry::activeSpan();
-if ($span) {
-    $span->setAttribute('custom.attribute', 'value');
-    $span->addEvent('checkpoint', ['data' => 'info']);
-}
+$span->addEvent('payment.started', ['amount' => 99.99]);
+// ... process payment ...
+$span->addEvent('payment.completed', ['transaction_id' => 'txn_123']);
 
-// Inject trace context into outgoing HTTP request
-$tracer = Telemetry::tracer();
-$headers = $tracer->inject([]);
-// $headers = ['traceparent' => '00-{trace_id}-{span_id}-01']
-
-// Make HTTP call with trace propagation
-$response = $httpClient->request('GET', $url, [
-    'headers' => $headers,
-]);
+$span->end();
 ```
+
+### Trace Context Propagation
+
+```php
+use MonkeysLegion\Telemetry\Factory\TelemetryFactory;
+
+$tracer = TelemetryFactory::createTracer([
+    'service_name' => 'api-gateway',
+    'exporter'     => 'http',
+    'endpoint'     => 'http://jaeger:4318/v1/traces',
+]);
+
+// Extract from incoming HTTP headers
+$context = $tracer->extract($request->getHeaders());
+
+// Inject into outgoing HTTP headers
+$headers = $tracer->inject([]);
+// $headers = ['traceparent' => '00-<trace_id>-<span_id>-01']
+```
+
+### Span Kinds
+
+| Kind | Use |
+|---|---|
+| `SpanKind::INTERNAL` | Default — internal application logic |
+| `SpanKind::SERVER` | Incoming HTTP request handling |
+| `SpanKind::CLIENT` | Outgoing HTTP / DB / RPC call |
+| `SpanKind::PRODUCER` | Message queue publish |
+| `SpanKind::CONSUMER` | Message queue consume |
+
+### Exporters
+
+| Exporter | Class | Use Case |
+|---|---|---|
+| `console` | `ConsoleExporter` | Local development / debugging |
+| `http` | `JsonHttpExporter` | OTLP/HTTP — Jaeger, Tempo, Zipkin |
+| — | `InMemoryExporter` | Unit testing |
+
+---
 
 ## Logging with Trace Correlation
 
-Logs are automatically enriched with trace context.
+PSR-3 compatible logging that automatically injects `trace_id` and `span_id` into every log entry.
 
 ```php
 use MonkeysLegion\Telemetry\Telemetry;
 
-$logger = Telemetry::log();
-
-// Basic logging (trace_id and span_id auto-injected when in a trace)
-$logger->debug('Starting operation', ['step' => 1]);
-$logger->info('User logged in', ['user_id' => 123, 'ip' => '192.168.1.1']);
-$logger->notice('Configuration changed', ['key' => 'cache_ttl', 'value' => 3600]);
-$logger->warning('Rate limit approaching', ['current' => 95, 'limit' => 100]);
-$logger->error('Payment failed', ['order_id' => 456, 'reason' => 'insufficient_funds']);
-$logger->critical('Database connection lost', ['host' => 'db-master']);
-$logger->alert('Disk space critical', ['free_percent' => 2]);
-$logger->emergency('System shutdown initiated', ['reason' => 'hardware_failure']);
-
-// With exception
-try {
-    $this->riskyOperation();
-} catch (Exception $e) {
-    $logger->error('Operation failed', [
-        'exception' => $e,
-        'context' => 'processing order',
-        'order_id' => $orderId,
-    ]);
-}
-
-// Set default context for all logs
-$logger->setDefaultContext([
-    'service' => 'user-api',
-    'version' => '2.0.0',
-    'environment' => 'production',
+Telemetry::init([
+    'tracing' => ['service_name' => 'api'],
+    'logging' => ['json' => true, 'stream' => 'php://stderr'],
 ]);
 
-// Add custom processor
+Telemetry::trace('handle-request', function () {
+    // trace_id and span_id injected automatically
+    Telemetry::log()->info('Processing request', ['path' => '/api/users']);
+    Telemetry::log()->warning('Slow query detected', ['duration_ms' => 450]);
+});
+
+// Output (JSON):
+// {"level":"info","message":"Processing request","trace_id":"abc123...","span_id":"def456...","path":"/api/users","timestamp":"2026-04-27T20:00:00+00:00"}
+```
+
+### Direct Logger Construction
+
+```php
+use MonkeysLegion\Telemetry\Logging\TelemetryLogger;
+use MonkeysLegion\Telemetry\Logging\StreamLogger;
+use MonkeysLegion\Telemetry\Logging\JsonFormatter;
+use MonkeysLegion\Telemetry\Logging\TracingContextProvider;
+use Psr\Log\LogLevel;
+
+$streamLogger = new StreamLogger(
+    stream: '/var/log/app.log',
+    minLevel: LogLevel::INFO,
+    formatter: new JsonFormatter(prettyPrint: false),
+);
+
+$logger = new TelemetryLogger(
+    logger: $streamLogger,
+    contextProvider: new TracingContextProvider($tracer),
+);
+
+$logger->info('User created', ['user_id' => 42]);
+
+// With explicit trace context
+$logger->logWithTelemetry(
+    level: 'info',
+    message: 'Payment processed',
+    context: ['amount' => 99.99],
+    traceId: 'abc123',
+    spanId: 'def456',
+);
+```
+
+### Log Processors
+
+```php
 $logger->addProcessor(function (array $record): array {
     $record['context']['hostname'] = gethostname();
     $record['context']['pid'] = getmypid();
-    $record['context']['memory_mb'] = round(memory_get_usage() / 1024 / 1024, 2);
     return $record;
 });
+
+$logger->setDefaultContext(['app' => 'myapp', 'env' => 'production']);
 ```
 
-**JSON Output Example:**
-```json
-{
-  "timestamp": "2025-01-15T10:30:00+00:00",
-  "level": "INFO",
-  "message": "User logged in",
-  "user_id": 123,
-  "ip": "192.168.1.1",
-  "trace_id": "a1b2c3d4e5f67890a1b2c3d4e5f67890",
-  "span_id": "1234567890abcdef",
-  "service": "user-api",
-  "hostname": "web-server-01"
-}
-```
-
-## Direct Component Usage
-
-### InMemoryMetrics (Testing)
-
-Perfect for unit tests and single-request metrics.
-
-```php
-use MonkeysLegion\Telemetry\Metrics\InMemoryMetrics;
-
-$metrics = new InMemoryMetrics('test');
-
-// Record metrics
-$metrics->counter('requests', 1, ['method' => 'GET']);
-$metrics->counter('requests', 4, ['method' => 'GET']);
-$metrics->counter('requests', 2, ['method' => 'POST']);
-
-$metrics->gauge('temperature', 23.5);
-
-$metrics->histogram('duration', 0.1);
-$metrics->histogram('duration', 0.2);
-$metrics->histogram('duration', 0.15);
-
-// Assert in tests
-$this->assertEquals(5.0, $metrics->getCounter('requests', ['method' => 'GET']));
-$this->assertEquals(2.0, $metrics->getCounter('requests', ['method' => 'POST']));
-$this->assertEquals(23.5, $metrics->getGauge('temperature'));
-
-// Get histogram statistics
-$stats = $metrics->getHistogramStats('duration');
-$this->assertEquals(3, $stats['count']);
-$this->assertEquals(0.45, $stats['sum']);
-$this->assertEquals(0.15, $stats['mean']);
-$this->assertEquals(0.1, $stats['min']);
-$this->assertEquals(0.2, $stats['max']);
-$this->assertArrayHasKey(50, $stats['percentiles']); // p50
-$this->assertArrayHasKey(99, $stats['percentiles']); // p99
-
-// Get all metrics
-$all = $metrics->getMetrics();
-// ['counters' => [...], 'gauges' => [...], 'histograms' => [...], 'summaries' => [...]]
-
-// Export as Prometheus format
-echo $metrics->exportPrometheus();
-/*
-# TYPE test_requests counter
-test_requests{method="GET"} 5
-test_requests{method="POST"} 2
-# TYPE test_temperature gauge
-test_temperature 23.5
-# TYPE test_duration histogram
-test_duration_count 3
-test_duration_sum 0.45
-...
-*/
-
-// Reset for next test
-$metrics->reset();
-```
-
-### PrometheusMetrics
-
-Production-ready Prometheus integration.
-
-```php
-use MonkeysLegion\Telemetry\Metrics\PrometheusMetrics;
-use Prometheus\Storage\Redis;
-use Prometheus\Storage\APC;
-use Prometheus\Storage\InMemory;
-
-// With Redis storage (recommended for production)
-$adapter = new Redis([
-    'host' => '127.0.0.1',
-    'port' => 6379,
-    'password' => null,
-    'database' => 0,
-]);
-$metrics = new PrometheusMetrics($adapter, 'myapp');
-
-// With APC storage (single server)
-$metrics = new PrometheusMetrics(new APC(), 'myapp');
-
-// In-memory (single request, testing)
-$metrics = new PrometheusMetrics(new InMemory(), 'myapp');
-
-// Record metrics
-$metrics->counter('http_requests_total', 1, ['method' => 'GET', 'status' => '200']);
-$metrics->counter('http_requests_total', 1, ['method' => 'POST', 'status' => '201']);
-$metrics->gauge('goroutines', 42);
-$metrics->histogram('http_request_duration_seconds', 0.125, ['handler' => '/api/users']);
-
-// Set default labels (added to all metrics)
-$metrics->setDefaultLabels([
-    'instance' => gethostname(),
-    'job' => 'api-server',
-]);
-
-// Render for /metrics endpoint
-header('Content-Type: text/plain; version=0.0.4');
-echo $metrics->render();
-
-// Wipe all metrics (useful for testing)
-$metrics->wipe();
-```
-
-### StatsDMetrics
-
-StatsD/DogStatsD/Telegraf support.
-
-```php
-use MonkeysLegion\Telemetry\Metrics\StatsDMetrics;
-
-// Standard StatsD
-$metrics = new StatsDMetrics(
-    host: '127.0.0.1',
-    port: 8125,
-    namespace: 'myapp',
-);
-
-// DogStatsD (with tags support)
-$metrics = new StatsDMetrics(
-    host: 'localhost',
-    port: 8125,
-    namespace: 'myapp',
-    dogstatsd: true,
-    sampleRate: 1.0,
-);
-
-// With sampling (reduce network traffic)
-$metrics = new StatsDMetrics(
-    host: 'statsd.internal',
-    port: 8125,
-    namespace: 'myapp',
-    dogstatsd: true,
-    sampleRate: 0.5,  // Only send 50% of metrics
-);
-
-// Record metrics
-$metrics->counter('events', 1, ['type' => 'click']);
-$metrics->gauge('queue_depth', 42, ['queue' => 'emails']);
-$metrics->histogram('response_time', 0.123, ['endpoint' => '/api']);
-
-// StatsD-specific: set metric (unique values)
-$metrics->set('unique_users', $userId);
-
-// StatsD-specific: increment/decrement gauge
-$metrics->gaugeIncrement('connections', 1);
-$metrics->gaugeIncrement('connections', -1);
-
-// Close connection when done (optional, auto-closes on destruct)
-$metrics->close();
-```
-
-### Tracer with HTTP Exporter
-
-Send traces to Jaeger, Zipkin, or any OTLP-compatible backend.
-
-```php
-use MonkeysLegion\Telemetry\Tracing\Tracer;
-use MonkeysLegion\Telemetry\Tracing\SpanKind;
-use MonkeysLegion\Telemetry\Tracing\Exporter\JsonHttpExporter;
-use MonkeysLegion\Telemetry\Tracing\Exporter\ConsoleExporter;
-use MonkeysLegion\Telemetry\Tracing\Exporter\InMemoryExporter;
-
-// Create tracer
-$tracer = new Tracer(
-    serviceName: 'my-service',
-    sampleRate: 1.0,  // 100% sampling
-);
-
-// Add OTLP HTTP exporter (Jaeger, Tempo, etc.)
-$tracer->addExporter(new JsonHttpExporter(
-    endpoint: 'http://localhost:4318/v1/traces',
-    headers: [
-        'Authorization' => 'Bearer your-token',
-    ],
-    timeout: 5,
-    async: true,  // Fire and forget (non-blocking)
-));
-
-// Or console exporter for debugging
-$tracer->addExporter(new ConsoleExporter(
-    stream: STDERR,
-    prettyPrint: true,
-));
-
-// Or in-memory for testing
-$inMemory = new InMemoryExporter();
-$tracer->addExporter($inMemory);
-
-// Use the tracer
-$result = $tracer->trace('operation', function () {
-    return doWork();
-}, SpanKind::INTERNAL, ['key' => 'value']);
-
-// Flush all spans to exporters
-$tracer->flush();
-
-// For testing: get exported spans
-$spans = $inMemory->getSpans();
-$spansAsArrays = $inMemory->getSpansAsArrays();
-```
+---
 
 ## PSR-15 Middleware
 
-### Automatic HTTP Metrics
+### Request Metrics
+
+Automatically records `http_requests_total`, `http_request_duration_seconds`, and `http_requests_in_progress` for every request.
 
 ```php
 use MonkeysLegion\Telemetry\Middleware\RequestMetricsMiddleware;
-use MonkeysLegion\Telemetry\Metrics\PrometheusMetrics;
-
-$metrics = new PrometheusMetrics($adapter, 'myapp');
 
 $middleware = new RequestMetricsMiddleware(
     metrics: $metrics,
-    includeRoute: true,   // Add route pattern as label
-    includeMethod: true,  // Add HTTP method as label
-    includeStatus: true,  // Add status code as label
+    includeRoute:  true,   // label: route
+    includeMethod: true,   // label: method
+    includeStatus: true,   // label: status
 );
 
-// Add to your middleware stack (Slim, Mezzio, etc.)
-$app->add($middleware);
-
-// Automatically records for every request:
-// - http_requests_total{method="GET",route="/users/{id}",status="200"} counter
-// - http_request_duration_seconds{...} histogram
-// - http_requests_in_progress gauge
+// Add to your PSR-15 middleware pipeline
+$app->pipe($middleware);
 ```
 
-### Automatic Request Tracing
+**Recorded metrics:**
+
+| Metric | Type | Labels |
+|---|---|---|
+| `http_requests_total` | Counter | `method`, `route`, `status` |
+| `http_request_duration_seconds` | Histogram | `method`, `route`, `status` |
+| `http_requests_in_progress` | Gauge | — |
+
+### Request Tracing
+
+Creates a root `SERVER` span per request with W3C trace context propagation.
 
 ```php
 use MonkeysLegion\Telemetry\Middleware\RequestTracingMiddleware;
-use MonkeysLegion\Telemetry\Tracing\Tracer;
-
-$tracer = new Tracer('my-api');
 
 $middleware = new RequestTracingMiddleware(
     tracer: $tracer,
-    propagateContext: true,  // Add traceparent header to response
+    propagateContext: true,  // inject traceparent in response headers
 );
 
-$app->add($middleware);
-
-// Automatically for every request:
-// - Extracts trace context from incoming 'traceparent' header
-// - Creates root span named "{METHOD} {PATH}"
-// - Sets HTTP attributes (method, url, status_code, user_agent, etc.)
-// - Records exceptions
-// - Injects trace context into response headers
-
-// Access span in your handlers:
-$span = $request->getAttribute('telemetry.span');
-$traceId = $request->getAttribute('telemetry.trace_id');
+$app->pipe($middleware);
 ```
+
+**Span attributes:**
+
+| Attribute | Example |
+|---|---|
+| `http.method` | `GET` |
+| `http.url` | `https://api.example.com/users/42` |
+| `http.target` | `/users/42` |
+| `http.status_code` | `200` |
+| `http.host` | `api.example.com` |
+| `net.peer.ip` | `192.168.1.1` |
+
+---
 
 ## PHP 8 Attributes
 
-Use attributes for declarative instrumentation (requires AOP integration).
+Declarative instrumentation via attributes. Combine with an AOP framework or the MonkeysLegion service container for automatic weaving.
+
+### `#[Traced]` — Automatic Span Creation
 
 ```php
-use MonkeysLegion\Telemetry\Attribute\Timed;
-use MonkeysLegion\Telemetry\Attribute\Counted;
 use MonkeysLegion\Telemetry\Attribute\Traced;
 use MonkeysLegion\Telemetry\Tracing\SpanKind;
 
 class UserService
 {
-    // Automatic timing + counting + tracing
-    #[Timed('user_fetch_duration_seconds')]
-    #[Counted('user_fetch_total')]
-    #[Traced('UserService::fetchUser', kind: SpanKind::CLIENT)]
-    public function fetchUser(int $id): User
-    {
-        return $this->repository->find($id);
-    }
+    #[Traced('fetch-user')]
+    public function find(int $id): User { /* ... */ }
 
-    // Just timing with auto-generated name
-    #[Timed]  // Creates: user_service_save_user_duration
-    public function saveUser(User $user): void
-    {
-        $this->repository->save($user);
-    }
-
-    // Tracing with custom attributes
-    #[Traced(attributes: ['db.system' => 'mysql', 'db.operation' => 'query'])]
-    public function searchUsers(string $query): array
-    {
-        return $this->repository->search($query);
-    }
-
-    // Counting with labels
-    #[Counted('api_calls_total', labels: ['service' => 'external'])]
-    public function callExternalApi(): Response
-    {
-        return $this->httpClient->get('https://api.example.com');
-    }
+    #[Traced(kind: SpanKind::CLIENT, attributes: ['db.system' => 'mysql'])]
+    public function query(string $sql): array { /* ... */ }
 }
 ```
+
+### `#[Counted]` — Automatic Call Counting
+
+```php
+use MonkeysLegion\Telemetry\Attribute\Counted;
+
+class OrderController
+{
+    #[Counted('api_orders_total')]
+    public function create(Request $request): Response { /* ... */ }
+
+    #[Counted(labels: ['type' => 'refund'], countExceptions: true)]
+    public function refund(string $orderId): void { /* ... */ }
+}
+```
+
+### `#[Timed]` — Automatic Duration Measurement
+
+```php
+use MonkeysLegion\Telemetry\Attribute\Timed;
+
+class ReportGenerator
+{
+    #[Timed('report_generation_duration')]
+    public function generate(string $type): Report { /* ... */ }
+
+    #[Timed(buckets: [0.1, 0.5, 1.0, 5.0, 10.0])]
+    public function export(Report $report): string { /* ... */ }
+}
+```
+
+---
+
+## Factory & Configuration
+
+### TelemetryFactory
+
+```php
+use MonkeysLegion\Telemetry\Factory\TelemetryFactory;
+
+// Create individual components
+$metrics = TelemetryFactory::createMetrics([
+    'driver'    => 'statsd',
+    'namespace' => 'myapp',
+    'host'      => '127.0.0.1',
+    'port'      => 8125,
+    'dogstatsd' => true,
+    'sample_rate' => 0.5,
+]);
+
+$tracer = TelemetryFactory::createTracer([
+    'enabled'      => true,
+    'service_name' => 'api',
+    'sample_rate'  => 1.0,
+    'exporter'     => 'http',
+    'endpoint'     => 'http://jaeger:4318/v1/traces',
+    'headers'      => ['Authorization' => 'Bearer token'],
+]);
+
+$logger = TelemetryFactory::createLogger([
+    'stream' => 'php://stderr',
+    'level'  => 'info',
+    'json'   => true,
+    'pretty' => false,
+]);
+
+// Or create the full stack in one call
+$stack = TelemetryFactory::create([
+    'metrics' => ['driver' => 'prometheus'],
+    'tracing' => ['service_name' => 'api', 'exporter' => 'http'],
+    'logging' => ['json' => true],
+]);
+// $stack['metrics'], $stack['tracer'], $stack['logger']
+```
+
+### Configuration Reference
+
+#### Metrics
+
+| Key | Type | Default | Description |
+|---|---|---|---|
+| `driver` | `string` | `'null'` | `null`, `memory`, `prometheus`, `statsd` |
+| `namespace` | `string` | `'app'` | Metric name prefix |
+| `host` | `string` | `'127.0.0.1'` | StatsD host |
+| `port` | `int` | `8125` | StatsD port |
+| `dogstatsd` | `bool` | `false` | Enable DogStatsD tag format |
+| `sample_rate` | `float` | `1.0` | StatsD sampling rate (0.0–1.0) |
+| `prometheus_adapter` | `Adapter` | `InMemory` | Prometheus storage adapter |
+
+#### Tracing
+
+| Key | Type | Default | Description |
+|---|---|---|---|
+| `enabled` | `bool` | `true` | Enable/disable tracing |
+| `service_name` | `string` | `'app'` | Service identifier |
+| `sample_rate` | `float` | `1.0` | Trace sampling rate (0.0–1.0) |
+| `exporter` | `string` | `'console'` | `console`, `http`, `none` |
+| `endpoint` | `string` | `'http://localhost:4318/v1/traces'` | OTLP endpoint |
+| `headers` | `array` | `[]` | Extra HTTP headers for exporter |
+
+#### Logging
+
+| Key | Type | Default | Description |
+|---|---|---|---|
+| `stream` | `string\|resource` | `'php://stderr'` | Output stream |
+| `level` | `string` | `'debug'` | Minimum log level (PSR-3) |
+| `json` | `bool` | `false` | Enable JSON formatting |
+| `pretty` | `bool` | `false` | Pretty-print JSON |
+
+---
 
 ## Complete Application Example
 
-### Bootstrap
-
 ```php
-<?php
-// bootstrap.php
-
 use MonkeysLegion\Telemetry\Telemetry;
+use MonkeysLegion\Telemetry\Tracing\SpanKind;
+use MonkeysLegion\Telemetry\Middleware\RequestMetricsMiddleware;
+use MonkeysLegion\Telemetry\Middleware\RequestTracingMiddleware;
 
-// Load configuration from environment
-$config = [
+// ── Bootstrap ──────────────────────────────────────────────
+Telemetry::init([
     'metrics' => [
-        'driver' => getenv('METRICS_DRIVER') ?: 'prometheus',
-        'namespace' => getenv('METRICS_NAMESPACE') ?: 'myapp',
+        'driver'    => 'statsd',
+        'namespace' => 'ecommerce',
+        'host'      => 'statsd.internal',
     ],
     'tracing' => [
-        'enabled' => getenv('TRACING_ENABLED') !== 'false',
-        'service_name' => getenv('SERVICE_NAME') ?: 'myapp-api',
-        'sample_rate' => (float) (getenv('TRACING_SAMPLE_RATE') ?: 1.0),
-        'exporter' => getenv('TRACING_EXPORTER') ?: 'http',
-        'endpoint' => getenv('OTLP_ENDPOINT') ?: 'http://localhost:4318/v1/traces',
+        'service_name' => 'order-service',
+        'exporter'     => 'http',
+        'endpoint'     => 'http://jaeger:4318/v1/traces',
+        'sample_rate'  => 0.1,
     ],
     'logging' => [
-        'stream' => getenv('LOG_STREAM') ?: 'php://stderr',
-        'json' => getenv('LOG_FORMAT') === 'json',
-        'level' => getenv('LOG_LEVEL') ?: 'info',
+        'json'   => true,
+        'level'  => 'info',
+        'stream' => '/var/log/app.log',
     ],
-];
-
-// Initialize telemetry
-Telemetry::init($config);
-
-// Set default labels for all metrics
-Telemetry::metrics()->setDefaultLabels([
-    'service' => $config['tracing']['service_name'],
-    'instance' => gethostname(),
 ]);
 
-// Register shutdown to flush traces
-register_shutdown_function(function () {
-    Telemetry::flush();
-});
+// ── Middleware Pipeline ────────────────────────────────────
+$app->pipe(new RequestTracingMiddleware(Telemetry::tracer()));
+$app->pipe(new RequestMetricsMiddleware(Telemetry::metrics()));
 
-// Log startup
-Telemetry::log()?->info('Application started', [
-    'php_version' => PHP_VERSION,
-    'environment' => getenv('APP_ENV') ?: 'development',
-]);
-```
-
-### Controller Example
-
-```php
-<?php
-// UserController.php
-
-use MonkeysLegion\Telemetry\Telemetry;
-use MonkeysLegion\Telemetry\Tracing\SpanKind;
-
-class UserController
+// ── Application Code ───────────────────────────────────────
+function placeOrder(Cart $cart): Order
 {
-    public function __construct(
-        private UserRepository $userRepo,
-        private CacheInterface $cache,
-    ) {}
+    return Telemetry::trace('place-order', function () use ($cart) {
+        Telemetry::log()->info('Order started', ['items' => count($cart)]);
 
-    public function show(int $id): Response
-    {
-        $logger = Telemetry::log();
-        
-        return Telemetry::trace('UserController::show', function () use ($id, $logger) {
-            
-            $logger?->info('Fetching user', ['user_id' => $id]);
-            
-            // Try cache first
-            $cacheKey = "user:{$id}";
-            $user = Telemetry::trace('cache-lookup', function () use ($cacheKey) {
-                return $this->cache->get($cacheKey);
-            }, SpanKind::CLIENT, ['cache.key' => $cacheKey]);
-            
-            if ($user) {
-                Telemetry::counter('cache_hits_total', 1, ['type' => 'user']);
-                $logger?->debug('Cache hit', ['user_id' => $id]);
-            } else {
-                Telemetry::counter('cache_misses_total', 1, ['type' => 'user']);
-                
-                // Fetch from database
-                $user = Telemetry::trace('database-fetch', function () use ($id) {
-                    return $this->userRepo->find($id);
-                }, SpanKind::CLIENT, ['db.operation' => 'select']);
-                
-                if ($user) {
-                    // Store in cache
-                    Telemetry::trace('cache-store', function () use ($cacheKey, $user) {
-                        $this->cache->set($cacheKey, $user, 3600);
-                    }, SpanKind::CLIENT);
-                }
-            }
-            
-            if (!$user) {
-                Telemetry::counter('user_not_found_total');
-                $logger?->warning('User not found', ['user_id' => $id]);
-                
-                return new Response(404, json_encode([
-                    'error' => 'User not found',
-                    'trace_id' => Telemetry::traceId(),
-                ]));
-            }
-            
-            Telemetry::counter('user_fetched_total', 1, ['status' => 'success']);
-            
-            return new Response(200, json_encode([
-                'data' => $user,
-                'meta' => ['trace_id' => Telemetry::traceId()],
-            ]));
-            
-        }, SpanKind::SERVER, ['user.id' => $id]);
-    }
-    
-    public function create(Request $request): Response
-    {
-        $logger = Telemetry::log();
-        $stopTimer = Telemetry::timer('user_creation_duration_seconds');
-        
-        try {
-            return Telemetry::trace('UserController::create', function () use ($request, $logger) {
-                
-                $data = json_decode($request->getBody(), true);
-                
-                // Validate
-                Telemetry::trace('validation', function () use ($data) {
-                    $this->validator->validate($data, UserSchema::class);
-                });
-                
-                // Create user
-                $user = Telemetry::trace('create-user', function () use ($data) {
-                    return $this->userRepo->create($data);
-                }, SpanKind::CLIENT);
-                
-                Telemetry::counter('users_created_total');
-                $logger?->info('User created', ['user_id' => $user->id]);
-                
-                return new Response(201, json_encode($user));
-                
-            }, SpanKind::SERVER);
-            
-        } catch (ValidationException $e) {
-            Telemetry::counter('validation_errors_total', 1, ['entity' => 'user']);
-            $logger?->warning('Validation failed', ['errors' => $e->getErrors()]);
-            
-            return new Response(400, json_encode(['errors' => $e->getErrors()]));
-            
-        } finally {
-            $stopTimer(['operation' => 'create_user']);
-        }
-    }
-}
-```
-
-### Service Example
-
-```php
-<?php
-// PaymentService.php
-
-use MonkeysLegion\Telemetry\Telemetry;
-use MonkeysLegion\Telemetry\Tracing\SpanKind;
-
-class PaymentService
-{
-    public function processPayment(Order $order): PaymentResult
-    {
-        $logger = Telemetry::log();
-        
-        return Telemetry::trace('PaymentService::processPayment', function () use ($order, $logger) {
-            
-            $span = Telemetry::activeSpan();
-            $span?->setAttributes([
-                'order.id' => $order->id,
-                'order.total' => $order->total,
-                'order.currency' => $order->currency,
-            ]);
-            
-            $logger?->info('Processing payment', [
-                'order_id' => $order->id,
-                'amount' => $order->total,
-            ]);
-            
-            // Call payment gateway
-            $result = Telemetry::trace('payment-gateway-call', function () use ($order) {
-                return $this->gateway->charge([
-                    'amount' => $order->total,
-                    'currency' => $order->currency,
-                    'source' => $order->paymentMethod,
-                ]);
-            }, SpanKind::CLIENT, [
-                'http.method' => 'POST',
-                'http.url' => 'https://api.stripe.com/v1/charges',
-                'peer.service' => 'stripe',
-            ]);
-            
-            if ($result->success) {
-                Telemetry::counter('payments_total', 1, ['status' => 'success']);
-                Telemetry::histogram('payment_amount', $order->total, [
-                    'currency' => $order->currency,
-                ]);
-                
-                $logger?->info('Payment successful', [
-                    'order_id' => $order->id,
-                    'transaction_id' => $result->transactionId,
-                ]);
-            } else {
-                Telemetry::counter('payments_total', 1, ['status' => 'failed']);
-                Telemetry::counter('payment_failures_total', 1, [
-                    'reason' => $result->errorCode,
-                ]);
-                
-                $logger?->error('Payment failed', [
-                    'order_id' => $order->id,
-                    'error' => $result->errorMessage,
-                    'code' => $result->errorCode,
-                ]);
-            }
-            
+        // Validate stock (traced)
+        $stock = Telemetry::trace('check-inventory', function () use ($cart) {
+            $stop = Telemetry::timer('inventory_check_duration');
+            $result = InventoryService::check($cart->items());
+            $stop(['warehouse' => 'us-east']);
             return $result;
-            
-        }, SpanKind::INTERNAL, ['payment.provider' => 'stripe']);
-    }
+        });
+
+        // Charge payment (traced as CLIENT span)
+        $payment = Telemetry::trace(
+            'charge-payment',
+            fn () => PaymentGateway::charge($cart->total()),
+            SpanKind::CLIENT,
+            ['payment.provider' => 'stripe'],
+        );
+
+        Telemetry::counter('orders_completed_total', 1, ['region' => 'us']);
+        Telemetry::log()->info('Order completed', ['order_id' => $payment->orderId]);
+
+        return new Order($stock, $payment);
+    });
 }
 ```
 
-## Prometheus /metrics Endpoint
+---
+
+## Prometheus Metrics Endpoint
 
 ```php
-<?php
-// public/metrics.php
-
 use MonkeysLegion\Telemetry\Metrics\PrometheusMetrics;
 use Prometheus\Storage\Redis;
+use Prometheus\RenderTextFormat;
 
-// Use same storage as your application
-$adapter = new Redis([
-    'host' => getenv('REDIS_HOST') ?: '127.0.0.1',
-    'port' => (int) (getenv('REDIS_PORT') ?: 6379),
-]);
+// Shared Redis-backed storage for multi-process
+$metrics = new PrometheusMetrics(
+    adapter: new Redis(['host' => 'redis']),
+    namespace: 'myapp',
+);
 
-$metrics = new PrometheusMetrics($adapter, 'myapp');
+// Exposition route: GET /metrics
+$renderer = new RenderTextFormat();
+$registry = $metrics->getRegistry();
 
-// Add some runtime metrics
-$metrics->gauge('php_info', 1, [
-    'version' => PHP_VERSION,
-]);
-
-// Output Prometheus format
-header('Content-Type: text/plain; version=0.0.4; charset=utf-8');
-echo $metrics->render();
+header('Content-Type', $renderer->getMimeType());
+echo $renderer->render($registry->getMetricFamilySamples());
 ```
 
-## Configuration Reference
+---
 
-### Metrics Configuration
+## Architecture
 
-| Option | Type | Default | Description |
-|--------|------|---------|-------------|
-| `driver` | string | `'null'` | `null`, `memory`, `statsd`, `prometheus` |
-| `namespace` | string | `'app'` | Metric name prefix |
-| `host` | string | `'127.0.0.1'` | StatsD host |
-| `port` | int | `8125` | StatsD port |
-| `dogstatsd` | bool | `false` | Enable DogStatsD tags |
-| `sample_rate` | float | `1.0` | Sampling rate (0.0-1.0) |
-| `prometheus_adapter` | Adapter | `InMemory` | Prometheus storage adapter |
-
-### Tracing Configuration
-
-| Option | Type | Default | Description |
-|--------|------|---------|-------------|
-| `enabled` | bool | `true` | Enable/disable tracing |
-| `service_name` | string | `'app'` | Service name for spans |
-| `sample_rate` | float | `1.0` | Sampling rate (0.0-1.0) |
-| `exporter` | string | `'console'` | `console`, `http`, `none` |
-| `endpoint` | string | - | OTLP HTTP endpoint URL |
-| `headers` | array | `[]` | Additional HTTP headers |
-
-### Logging Configuration
-
-| Option | Type | Default | Description |
-|--------|------|---------|-------------|
-| `stream` | string\|resource | `'php://stderr'` | Log output destination |
-| `level` | string | `'debug'` | Minimum log level |
-| `json` | bool | `false` | Use JSON format |
-| `pretty` | bool | `false` | Pretty print JSON |
-
-### Environment Variables Example
-
-```bash
-# Metrics
-METRICS_DRIVER=prometheus
-METRICS_NAMESPACE=myapp
-
-# Tracing
-TRACING_ENABLED=true
-TRACING_SAMPLE_RATE=0.1
-TRACING_EXPORTER=http
-OTLP_ENDPOINT=http://tempo:4318/v1/traces
-SERVICE_NAME=user-api
-
-# Logging
-LOG_STREAM=php://stderr
-LOG_FORMAT=json
-LOG_LEVEL=info
-
-# Redis (for Prometheus storage)
-REDIS_HOST=redis
-REDIS_PORT=6379
 ```
+MonkeysLegion\Telemetry\
+├── Telemetry               # Static facade
+├── Factory/
+│   └── TelemetryFactory    # Component factory
+├── Metrics/
+│   ├── MetricsInterface    # Driver contract
+│   ├── AbstractMetrics     # Base class (timer, default labels)
+│   ├── NullMetrics         # No-op
+│   ├── InMemoryMetrics     # Testing
+│   ├── PrometheusMetrics   # Prometheus via promphp/prometheus_client_php
+│   └── StatsDMetrics       # UDP-based StatsD / DogStatsD
+├── Tracing/
+│   ├── TracerInterface     # Tracer contract
+│   ├── Tracer              # W3C Trace Context implementation
+│   ├── SpanInterface       # Span contract
+│   ├── Span                # Span implementation
+│   ├── SpanKind            # Enum: INTERNAL, SERVER, CLIENT, PRODUCER, CONSUMER
+│   ├── SpanStatus          # Enum: UNSET, OK, ERROR
+│   ├── NullTracer          # No-op tracer
+│   ├── NullSpan            # No-op span
+│   └── Exporter/
+│       ├── SpanExporterInterface
+│       ├── ConsoleExporter
+│       ├── InMemoryExporter
+│       └── JsonHttpExporter
+├── Logging/
+│   ├── TelemetryLoggerInterface  # PSR-3 extension
+│   ├── TelemetryLogger           # Core logger with processors
+│   ├── StreamLogger              # File/stdout/stderr writer
+│   ├── JsonFormatter             # Structured JSON output
+│   ├── ContextProvider           # Context injection contract
+│   └── TracingContextProvider    # Auto-injects trace/span IDs
+├── Middleware/
+│   ├── RequestMetricsMiddleware  # PSR-15 HTTP metrics
+│   └── RequestTracingMiddleware  # PSR-15 distributed tracing
+├── Attribute/
+│   ├── Traced      # #[Traced] — automatic span creation
+│   ├── Counted     # #[Counted] — automatic call counting
+│   └── Timed       # #[Timed] — automatic duration measurement
+└── Exception/
+    ├── TelemetryException
+    ├── MetricsException
+    └── TracingException
+```
+
+---
 
 ## Testing
 
 ```bash
-# Run tests
-composer test
-
-# Run tests with coverage
-composer test:coverage
-
-# Static analysis
-composer analyse
+composer test                # Run all tests
+composer test:coverage       # Generate HTML coverage report
+composer analyse             # PHPStan level 8
+composer cs-check            # Code style check
+composer cs-fix              # Auto-fix code style
 ```
-
-### Testing with InMemoryMetrics
-
-```php
-use MonkeysLegion\Telemetry\Telemetry;
-use MonkeysLegion\Telemetry\Metrics\InMemoryMetrics;
-use PHPUnit\Framework\TestCase;
-
-class MyServiceTest extends TestCase
-{
-    private InMemoryMetrics $metrics;
-    
-    protected function setUp(): void
-    {
-        $this->metrics = new InMemoryMetrics('test');
-        Telemetry::setMetrics($this->metrics);
-    }
-    
-    protected function tearDown(): void
-    {
-        Telemetry::reset();
-    }
-    
-    public function testItRecordsMetrics(): void
-    {
-        $service = new MyService();
-        $service->doSomething();
-        
-        $this->assertEquals(1.0, $this->metrics->getCounter('operations_total'));
-        $this->assertNotNull($this->metrics->getHistogramStats('operation_duration'));
-    }
-}
-```
-
-## License
-
-MIT License. See [LICENSE](LICENSE) for details.
 
 ---
 
-## 🤝 Contributing
+## License
 
-1. Fork 🍴
-2. Create a feature branch 🌱
-3. Submit a PR 🚀
-
-Happy hacking with **MonkeysLegion**! 🎉
-
-## Contributors
-<table>
-  <tr>
-    <td>
-      <a href="https://github.com/yorchperaza">
-        <img src="https://github.com/yorchperaza.png" width="100px;" alt="Jorge Peraza"/><br />
-        <sub><b>Jorge Peraza</b></sub>
-      </a>
-    </td>
-    <td>
-      <a href="https://github.com/Amanar-Marouane">
-        <img src="https://github.com/Amanar-Marouane.png" width="100px;" alt="Amanar Marouane"/><br />
-        <sub><b>Amanar Marouane</b></sub>
-      </a>
-    </td>
-  </tr>
-</table>
+MIT © [MonkeysCloud](https://monkeyslegion.com)
