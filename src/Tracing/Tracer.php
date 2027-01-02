@@ -139,21 +139,18 @@ final class Tracer implements TracerInterface
         // W3C Trace Context format
         $traceparent = $this->getHeader($carrier, 'traceparent');
 
-        if ($traceparent === null) {
-            return ['trace_id' => null, 'span_id' => null, 'sampled' => true];
-        }
-
-        // Format: {version}-{trace_id}-{span_id}-{flags}
-        $parts = explode('-', $traceparent);
-
-        if (count($parts) !== 4) {
+        if ($traceparent === null
+            || preg_match('/\A00-([0-9a-f]{32})-([0-9a-f]{16})-([0-9a-f]{2})\z/', $traceparent, $parts) !== 1
+            || $parts[1] === str_repeat('0', 32)
+            || $parts[2] === str_repeat('0', 16)
+        ) {
             return ['trace_id' => null, 'span_id' => null, 'sampled' => true];
         }
 
         return [
             'trace_id' => $parts[1],
             'span_id' => $parts[2],
-            'sampled' => ($parts[3] & 0x01) === 0x01,
+            'sampled' => (hexdec($parts[3]) & 0x01) === 0x01,
             'tracestate' => $this->getHeader($carrier, 'tracestate'),
         ];
     }

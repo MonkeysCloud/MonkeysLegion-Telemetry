@@ -27,6 +27,20 @@ class TracerTest extends TestCase
         $this->assertTrue($executed, 'Child span should be executed/sampled when parent is active');
     }
 
+    public function testExtractValidatesTraceContextAndParsesHexFlags(): void
+    {
+        $tracer = new Tracer('test');
+        $trace = str_repeat('a', 32);
+        $span = str_repeat('b', 16);
+        $context = $tracer->extract(['Traceparent' => "00-$trace-$span-0b"]);
+        self::assertSame($trace, $context['trace_id']);
+        self::assertSame($span, $context['span_id']);
+        self::assertTrue($context['sampled']);
+        self::assertFalse($tracer->extract(['traceparent' => "00-$trace-$span-0a"])['sampled']);
+        self::assertNull($tracer->extract(['traceparent' => "00-$trace-$span-zz"])['trace_id']);
+        self::assertNull($tracer->extract(['traceparent' => '00-' . str_repeat('0', 32) . "-$span-01"])['trace_id']);
+    }
+
     public function testContextPropagationWithTracestate(): void
     {
         $tracer = new Tracer('test');
