@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace MonkeysLegion\Telemetry\Middleware;
 
+use MonkeysLegion\Telemetry\Tracing\Span;
 use MonkeysLegion\Telemetry\Tracing\SpanKind;
 use MonkeysLegion\Telemetry\Tracing\SpanStatus;
 use MonkeysLegion\Telemetry\Tracing\TracerInterface;
@@ -49,14 +50,16 @@ final class RequestTracingMiddleware implements MiddlewareInterface
         $spanName = sprintf('%s %s', $request->getMethod(), $request->getUri()->getPath());
 
         $parentContext = null;
-        if (!empty($context['trace_id']) && !empty($context['span_id'])) {
+        if (preg_match('/\A[0-9a-f]{32}\z/', $context['trace_id'] ?? '') === 1
+            && preg_match('/\A[0-9a-f]{16}\z/', $context['span_id'] ?? '') === 1
+            && $context['trace_id'] !== str_repeat('0', 32) && $context['span_id'] !== str_repeat('0', 16)) {
             $parentContext = $context;
         }
 
         $span = $this->tracer->startSpan(
             $spanName,
             SpanKind::SERVER,
-            $parentContext
+            $parentContext === null ? null : new Span($parentContext['span_id'], $parentContext['trace_id'], 'remote parent'),
         );
 
         $this->tracer->setActiveSpan($span);
